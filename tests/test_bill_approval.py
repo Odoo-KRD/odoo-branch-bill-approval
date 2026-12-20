@@ -659,3 +659,64 @@ class TestBillApproval(TransactionCase):
                 ("id", "=", original_bill.id),
             ])
         )
+
+    def _render_invoice_pdf_html(self, move):
+        html, _report_type = self.env["ir.actions.report"]._render_qweb_html(
+            "account.report_invoice", move.ids
+        )
+        return html.decode() if isinstance(html, bytes) else html
+
+    def test_printed_bill_shows_approval_badge_and_trail(self):
+        bill = self._create_bill("branch_ceo")
+        bill.action_submit_for_approval()
+        bill.with_user(self.branch_user).action_branch_approve()
+
+        html = self._render_invoice_pdf_html(bill)
+        self.assertIn('name="approval_badge"', html)
+        self.assertIn("To Approval", html)
+        self.assertIn('name="approval_trail"', html)
+        self.assertIn("Branch Manager", html)
+        self.assertIn(self.branch_user.name, html)
+        self.assertIn("CEO", html)
+        self.assertIn("Pending", html)
+
+        bill.with_user(self.ceo_user).action_ceo_approve()
+        html = self._render_invoice_pdf_html(bill)
+        self.assertIn("Ready to Post", html)
+        self.assertIn(self.ceo_user.name, html)
+
+    def test_printed_credit_note_from_reverse_shows_approval(self):
+        _original_bill, credit_note = self._create_branch_credit_note_from_reversal()
+        credit_note.with_user(self.branch_user).action_branch_approve()
+
+        html = self._render_invoice_pdf_html(credit_note)
+        self.assertIn('name="approval_badge"', html)
+        self.assertIn('name="approval_trail"', html)
+        self.assertIn(self.branch_user.name, html)
+        trail = credit_note._get_approval_print_trail()
+        self.assertEqual([row["stage"] for row in trail], ["Submitted", "Branch Manager"])
+        self.assertEqual(trail[-1]["status"], "Approved")
+
+    def test_printed_rejection_shows_reason(self):
+        bill = self._create_bill("branch")
+        bill.action_submit_for_approval()
+        bill.with_user(self.branch_user).with_context(
+            approval_reject_reason="Wrong vendor"
+        ).action_reject_approval()
+        self.assertEqual(bill.approval_state, "rejected")
+
+        trail = bill._get_approval_print_trail()
+        branch_row = trail[-1]
+        self.assertEqual(branch_row["stage"], "Branch Manager")
+        self.assertEqual(branch_row["status"], "Rejected")
+        self.assertEqual(branch_row["user"], self.branch_user.name)
+        html = self._render_invoice_pdf_html(bill)
+        self.assertIn("Wrong vendor", html)
+
+    def test_printed_not_required_document_has_no_approval_block(self):
+        bill = self._create_bill("not_required")
+        self.assertFalse(bill._get_approval_print_badge())
+        self.assertFalse(bill._get_approval_print_trail())
+        html = self._render_invoice_pdf_html(bill)
+        self.assertNotIn('name="approval_badge"', html)
+        self.assertNotIn('name="approval_trail"', html)

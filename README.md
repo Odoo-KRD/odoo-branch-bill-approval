@@ -289,3 +289,18 @@ The approval-only `web_read` guard on `account.move` and `account.move.line` now
 - Opening, reading or searching a non-assigned document is still refused with the same message.
 
 No data migration is needed. The tests now use Odoo 19's `group_ids` field on users, and new regression tests cover the reversal case.
+
+## 19.0.5.0.27
+
+Version 19.0.5.0.27 adds the approval information to printed documents. Before this version the approval badges and ribbons were only shown on screen, so nothing about the approval appeared on the PDF.
+
+The **Invoice PDF** and **PDF without Payment** prints of vendor bills, vendor credit notes, customer invoices and customer credit notes now show:
+
+- **Approval Status** badge under the title, with the same labels and colours as the list badge (To Submit, To Approval, Ready to Post, Pending Audit, Audit Approved, Rejected, Rejected by Auditor). A posted document whose route finished without an Auditor step prints **Approved**.
+- **Approval** table after the totals: who submitted the document, then one row per stage of its route (Branch Manager, CEO, Auditor) with the name, status (Approved, Pending, Rejected, Not reached) and date. A rejection also prints its reason.
+
+Nothing is printed for documents on the **Not Required** route, for automatic entries, or for drafts that were never submitted (only the "To Submit" badge).
+
+The badge and the table are separate templates (`branch_bill_approval.report_approval_badge` and `branch_bill_approval.report_approval_trail`, both called with `o` = the journal entry), so any other `account.move` print, such as a journal entry printout, can reuse them with `t-call`.
+
+No data migration is needed.

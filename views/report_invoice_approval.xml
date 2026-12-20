@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!--
+        Approval status badge for printed documents.
+        Reusable: t-call="branch_bill_approval.report_approval_badge" with `o` = account.move.
+    -->
+    <template id="report_approval_badge">
+        <t t-set="approval_badge" t-value="o._get_approval_print_badge()"/>
+        <div t-if="approval_badge" name="approval_badge" class="mb-3">
+            <strong>Approval Status:</strong>
+            <span t-attf-class="badge text-bg-#{approval_badge['color']} ms-1" style="font-size: 0.9em;" t-out="approval_badge['label']">Approved</span>
+            <span t-if="o.approval_route" class="text-muted ms-2">
+                (<span t-field="o.approval_route">Branch then CEO</span>)
+            </span>
+        </div>
+    </template>
+
+    <!--
+        Approval trail (who approved or rejected each stage, and when) for printed documents.
+        Reusable: t-call="branch_bill_approval.report_approval_trail" with `o` = account.move.
+    -->
+    <template id="report_approval_trail">
+        <t t-set="approval_trail" t-value="o._get_approval_print_trail()"/>
+        <div t-if="approval_trail" name="approval_trail" class="mt-4 avoid-page-break-inside">
+            <strong>Approval</strong>
+            <table class="table table-sm table-bordered mt-1 mb-0" style="font-size: 0.9em;">
+                <thead>
+                    <tr>
+                        <th class="text-start" style="padding: 3px 6px;">Stage</th>
+                        <th class="text-start" style="padding: 3px 6px;">Name</th>
+                        <th class="text-start" style="padding: 3px 6px;">Status</th>
+                        <th class="text-start" style="padding: 3px 6px;">Date</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <t t-foreach="approval_trail" t-as="row">
+                        <tr>
+                            <td style="padding: 3px 6px;"><span t-out="row['stage']">Branch Manager</span></td>
+                            <td style="padding: 3px 6px;"><span t-out="row['user']">Branch Manager Name</span></td>
+                            <td style="padding: 3px 6px;">
+                                <span t-attf-class="badge text-bg-#{row['color']}" t-out="row['status']">Approved</span>
+                            </td>
+                            <td style="padding: 3px 6px;"><span t-out="row['date']">01/01/2026 10:00</span></td>
+                        </tr>
+                        <tr t-if="row['note']">
+                            <td colspan="4" class="text-muted" style="padding: 3px 6px;">
+                                Reason: <span t-out="row['note']">Reason text</span>
+                            </td>
+                        </tr>
+                    </t>
+                </tbody>
+            </table>
+        </div>
+    </template>
+
+    <!-- Bill / vendor credit note / customer invoice / customer credit note PDF -->
+    <template id="report_invoice_document_approval" inherit_id="account.report_invoice_document">
+        <xpath expr="//div[@id='informations']" position="before">
+            <t t-call="branch_bill_approval.report_approval_badge"/>
+        </xpath>
+        <xpath expr="//div[div[@id='right-elements']]" position="after">
+            <t t-call="branch_bill_approval.report_approval_trail"/>
+        </xpath>
+    </template>
+</odoo>

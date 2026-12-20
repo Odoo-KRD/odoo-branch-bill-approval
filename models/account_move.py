@@ -3,6 +3,7 @@ from functools import wraps
 
 from odoo import _, api, fields, models, SUPERUSER_ID
 from odoo.exceptions import AccessError, UserError
+from odoo.tools.misc import format_datetime
 from odoo.osv import expression
 from markupsafe import Markup, escape
 
@@ -786,6 +787,173 @@ class AccountMove(models.Model):
                 move.approval_badge_state = "to_submit"
             else:
                 move.approval_badge_state = False
+
+    # ------------------------------------------------------------------
+    # Printed reports (bill / invoice / credit note PDF, journal printouts)
+    # ------------------------------------------------------------------
+
+    _APPROVAL_PRINT_BADGE_COLORS = {
+        "to_submit": "info",
+        "to_approval": "warning",
+        "pending_audit": "warning",
+        "ready_to_post": "success",
+        "audit_approved": "success",
+        "approved": "success",
+        "auditor_rejected": "danger",
+        "rejected": "danger",
+    }
+
+    def _approval_selection_label(self, field_name, value):
+        labels = dict(self._fields[field_name]._description_selection(self.env))
+        return labels.get(value, value)
+
+    def _approval_print_datetime(self, value):
+        if not value:
+            return ""
+        return format_datetime(self.env, value, dt_format="short", lang_code=self.env.lang)
+
+    def _get_approval_print_badge(self):
+        """Return the approval badge to print on the PDF, or False.
+
+        Uses the same labels and colours as the list badge.  A posted
+        Branch/CEO-route document without an Auditor step has no list badge
+        (the route is finished), so the PDF prints "Approved" for it.
+        """
+        self.ensure_one()
+        if not self._is_approval_document() or self.approval_route == "not_required":
+            return False
+        state = self.approval_badge_state
+        if state:
+            label = self._approval_selection_label("approval_badge_state", state)
+        elif self.approval_state == "approved":
+            state = "approved"
+            label = self._approval_selection_label("approval_state", "approved")
+        else:
+            return False
+        return {
+            "state": state,
+            "label": label,
+            "color": self._APPROVAL_PRINT_BADGE_COLORS.get(state, "secondary"),
+        }
+
+    def _approval_print_stage(self, stage, approver, done, done_by, done_on, waiting):
+        """Build one row of the printed approval trail."""
+        if done:
+            status, color, user, when = _("Approved"), "success", done_by, done_on
+        elif waiting:
+            status, color, user, when = _("Pending"), "warning", approver, False
+        else:
+            status, color, user, when = _("Not reached"), "secondary", approver, False
+        return {
+            "stage": stage,
+            "user": user.name if user else "",
+            "status": status,
+            "color": color,
+            "date": self._approval_print_datetime(when),
+            "note": "",
+        }
+
+    def _get_approval_print_trail(self):
+        """Return the rows of the approval trail printed on the PDF.
+
+        One row per stage of the document's route: who submitted it, then the
+        Branch, CEO and Auditor stages with who approved (or rejected) and
+        when.  Returns an empty list when nothing has been submitted yet.
+        """
+        self.ensure_one()
+        if not self._is_approval_document() or self.approval_route == "not_required":
+            return []
+        if not (
+            self.submitted_for_approval
+            or self.approval_state not in ("draft", "not_required")
+            or self.auditor_rejected
+        ):
+            return []
+
+        route = self.approval_route
+        state = self.approval_state
+        rows = []
+
+        if self.approval_submitted_by or self.submitted_for_approval_on:
+            rows.append({
+                "stage": _("Submitted"),
+                "user": self.approval_submitted_by.name or "",
+                "status": _("Submitted"),
+                "color": "info",
+                "date": self._approval_print_datetime(self.submitted_for_approval_on),
+                "note": "",
+            })
+
+        stage_rows = []
+        if route in ("branch", "branch_ceo"):
+            stage_rows.append(self._approval_print_stage(
+                _("Branch Manager"),
+                self.branch_approver_id,
+                self.branch_approved,
+                self.branch_approved_by,
+                self.branch_approved_on,
+                state == "waiting_branch",
+            ))
+        if route in ("ceo", "branch_ceo"):
+            stage_rows.append(self._approval_print_stage(
+                _("CEO"),
+                self.ceo_approver_id,
+                self.ceo_approved,
+                self.ceo_approved_by,
+                self.ceo_approved_on,
+                state == "waiting_ceo",
+            ))
+
+        # A Branch or CEO rejection happens on the first stage that is not
+        # approved yet; the Auditor rows below handle Auditor rejections.
+        if state == "rejected" and not self.auditor_rejected and route != "auditor":
+            for row in stage_rows:
+                if row["status"] != _("Approved"):
+                    row.update({
+                        "status": _("Rejected"),
+                        "color": "danger",
+                        "user": self.rejected_by.name or row["user"],
+                        "date": self._approval_print_datetime(self.rejected_on),
+                        "note": self.approval_reject_reason or "",
+                    })
+                    break
+        rows += stage_rows
+
+        show_auditor = route == "auditor" or bool(
+            self.auditor_forwarded_on
+            or self.auditor_approved
+            or self.auditor_rejected
+            or state == "waiting_auditor"
+        )
+        if show_auditor:
+            if self.auditor_rejected:
+                rows.append({
+                    "stage": _("Auditor"),
+                    "user": self.auditor_rejected_by.name or self.auditor_approver_id.name or "",
+                    "status": _("Rejected"),
+                    "color": "danger",
+                    "date": self._approval_print_datetime(self.auditor_rejected_on),
+                    "note": self.auditor_reject_reason or self.approval_reject_reason or "",
+                })
+            elif route == "auditor" and state == "rejected":
+                rows.append({
+                    "stage": _("Auditor"),
+                    "user": self.rejected_by.name or self.auditor_approver_id.name or "",
+                    "status": _("Rejected"),
+                    "color": "danger",
+                    "date": self._approval_print_datetime(self.rejected_on),
+                    "note": self.approval_reject_reason or "",
+                })
+            else:
+                rows.append(self._approval_print_stage(
+                    _("Auditor"),
+                    self.auditor_approver_id,
+                    self.auditor_approved,
+                    self.auditor_approved_by,
+                    self.auditor_approved_on,
+                    state == "waiting_auditor",
+                ))
+        return rows
 
     @api.depends_context("uid")
     def _compute_current_user_flags(self):

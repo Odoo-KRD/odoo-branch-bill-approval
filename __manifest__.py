@@ -1,6 +1,6 @@
 {
     "name": "Branch Accounting Approval",
-    "version": "19.0.5.0.26",
+    "version": "19.0.5.0.27",
     "summary": "Auditor, Branch, CEO, and final Auditor approval routing for accounting documents",
     "description": """
 Branch Accounting Approval
@@ -45,6 +45,7 @@ Main capabilities:
 - Prevents Reverse and Create Invoice from auto-posting unapproved credit notes
 - Tightened approver visibility so default approver fields do not expose every draft/unsubmitted bill
 - Approval-only users can open credit notes created with Reverse; the original document shows by name only
+- Bill, invoice and credit note PDFs print the approval status badge and the approval trail (who approved each stage, and when)
 """,
     "category": "Accounting/Accounting",
     "author": "HostKurd",
@@ -60,6 +61,7 @@ Main capabilities:
         "views/account_move_views.xml",
         "views/approval_menu_views.xml",
         "views/approval_reject_wizard_views.xml",
+        "views/report_invoice_approval.xml",
     ],
     "pre_init_hook": "pre_init_hook",
     "post_init_hook": "post_init_hook",
