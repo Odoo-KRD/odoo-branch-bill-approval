@@ -483,6 +483,31 @@ class AccountMove(models.Model):
             or user.has_group("branch_bill_approval.group_bill_approval_auditor")
         )
 
+    def _current_user_has_restricted_visibility(self):
+        """Approval-only users limited to the documents assigned to them.
+
+        A Branch Manager or CEO whose Accounting access is exactly "Read-only"
+        is trusted to see every document and journal item of the companies they
+        are allowed in, so ledgers and financial reports show complete totals.
+        The access level itself is the switch, so no extra setting is needed.
+
+        This only lifts the *read* restriction.  The edit locks keep using
+        ``_current_user_is_approval_only_user`` and still apply to these users.
+        Auditors, and approvers with Invoicing or Bookkeeper access, keep the
+        assigned-only visibility.
+        """
+        if not self._current_user_is_approval_only_user():
+            return False
+        user = self.env.user
+        is_branch_or_ceo = user.has_group(
+            "branch_bill_approval.group_branch_bill_approver"
+        ) or user.has_group("branch_bill_approval.group_ceo_bill_approver")
+        # Bookkeeper implies the Read-only group, so it is excluded explicitly.
+        is_read_only = user.has_group(
+            "account.group_account_readonly"
+        ) and not user.has_group("account.group_account_invoice")
+        return not (is_branch_or_ceo and is_read_only)
+
     def _current_user_has_standard_journal_items_tab(self):
         """Return True when Odoo already gives the user the native Journal Items tab.
 
@@ -568,7 +593,7 @@ class AccountMove(models.Model):
     def _apply_approval_only_move_visibility_domain(self, domain):
         if self.env.context.get("skip_approval_only_visibility_domain"):
             return domain
-        if not self._current_user_is_approval_only_user():
+        if not self._current_user_has_restricted_visibility():
             return domain
         return expression.AND([
             domain or [],
@@ -595,7 +620,7 @@ class AccountMove(models.Model):
         if (
             not self
             or self.env.context.get("skip_approval_only_visibility_domain")
-            or not self._current_user_is_approval_only_user()
+            or not self._current_user_has_restricted_visibility()
         ):
             return
         user = self.env.user
@@ -791,6 +816,12 @@ class AccountMove(models.Model):
     def _compute_current_user_flags(self):
         user = self.env.user
         user_has_standard_journal_items_tab = self._current_user_has_standard_journal_items_tab()
+        # Read-only approvers can open documents that are not theirs, so do not
+        # offer them "Submit for Approval" on somebody else's draft.
+        has_read_only_full_view = (
+            self._current_user_is_approval_only_user()
+            and not self._current_user_has_restricted_visibility()
+        )
         for move in self:
             is_approval_document = move._is_approval_document()
             move.is_branch_approver = bool(
@@ -807,6 +838,10 @@ class AccountMove(models.Model):
                 and move.state == "draft"
                 and not move.submitted_for_approval
                 and move.approval_route != "not_required"
+                and (
+                    not has_read_only_full_view
+                    or move._current_user_is_reset_owner()
+                )
             )
             move.can_branch_approve = bool(
                 is_approval_document
@@ -1750,7 +1785,7 @@ class AccountMoveLine(models.Model):
     def _apply_approval_only_line_visibility_domain(self, domain):
         if self.env.context.get("skip_approval_only_visibility_domain"):
             return domain
-        if not self.env["account.move"]._current_user_is_approval_only_user():
+        if not self.env["account.move"]._current_user_has_restricted_visibility():
             return domain
         return expression.AND([
             domain or [],
@@ -1761,7 +1796,7 @@ class AccountMoveLine(models.Model):
         if (
             not self
             or self.env.context.get("skip_approval_only_visibility_domain")
-            or not self.env["account.move"]._current_user_is_approval_only_user()
+            or not self.env["account.move"]._current_user_has_restricted_visibility()
         ):
             return
         user = self.env.user

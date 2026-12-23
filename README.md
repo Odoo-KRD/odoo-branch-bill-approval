@@ -138,7 +138,8 @@ The module adds approval filters to the accounting document search views, includ
 - Direct writes/imports to internal workflow fields such as approval state, approver, approval dates, and rejection fields are blocked.
 - Auditor-rejected documents keep the Auditor recommendation for correction; posted accounting documents are returned to draft.
 - A creator/submitter keeps access to their own request while it is waiting for approval.
-- CEO-pending documents remain hidden from other configured Branch Approvers.
+- CEO-pending documents remain hidden from other configured Branch Approvers, except Branch Approvers with **Read-only** accounting access.
+- Branch Managers and CEOs whose Accounting access is **Read-only** can view all documents, ledgers, and reports of their allowed companies. They can approve or reject documents assigned to them, but cannot edit or post.
 - When a document is posted, the module clears its **Ready to Post** approval activity.
 - Posted accounting documents waiting for Auditor approval cannot be manually reset to draft through the normal reset action; they must be rejected by the Auditor so the rejection reason is captured.
 
@@ -289,3 +290,23 @@ The approval-only `web_read` guard on `account.move` and `account.move.line` now
 - Opening, reading or searching a non-assigned document is still refused with the same message.
 
 No data migration is needed. The tests now use Odoo 19's `group_ids` field on users, and new regression tests cover the reversal case.
+
+## 19.0.5.0.28
+
+Version 19.0.5.0.28 lets a **Branch Manager** or **CEO** with **Read-only** accounting access view all bills, invoices, journal entries, and journal items of the companies they are allowed in, so the General Ledger, Trial Balance, and other reports show complete totals.
+
+No setting is needed; the user's access level is the switch:
+
+| Bill Approval | Accounting | Can view |
+|---|---|---|
+| Branch Manager / CEO | Read-only | Everything in their allowed companies |
+| Branch Manager / CEO | Invoicing, Invoicing & Banks, Bookkeeper | Assigned documents only (unchanged) |
+| Auditor | Any level below Administrator | Assigned documents only (unchanged) |
+
+The edit locks are unchanged. These users can approve or reject documents assigned to them, but cannot create, edit, or post accounting documents.
+
+On documents that are not assigned to them, no approval button is shown, including **Submit for Approval**.
+
+**Before upgrading:** check which Branch Managers and CEOs already have Read-only accounting access, because they get the wider visibility immediately, including documents waiting for CEO approval.
+
+No data migration is needed.

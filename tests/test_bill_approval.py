@@ -659,3 +659,169 @@ class TestBillApproval(TransactionCase):
                 ("id", "=", original_bill.id),
             ])
         )
+
+    def _create_approver_user(self, login, approval_group, *account_groups, company=None):
+        company = company or self.company
+        groups = [self.env.ref(f"branch_bill_approval.{approval_group}").id]
+        groups += [self.env.ref(f"account.{name}").id for name in account_groups]
+        return self.env["res.users"].create({
+            "name": login,
+            "login": login,
+            "email": f"{login}@example.com",
+            "company_id": company.id,
+            "company_ids": [(6, 0, [company.id])],
+            "group_ids": [(6, 0, groups)],
+        })
+
+    def _ledger_totals(self, user=None):
+        lines = self.env["account.move.line"]
+        lines = lines.with_user(user) if user else lines.sudo()
+        rows = lines._read_group(
+            [("company_id", "=", self.company.id)],
+            ["account_id"],
+            ["debit:sum", "credit:sum"],
+        )
+        return {account.id: (debit, credit) for account, debit, credit in rows}
+
+    def test_read_only_branch_manager_and_ceo_see_full_ledgers(self):
+        bill = self._create_bill()
+        bill.action_post()
+        entry = self._create_journal_entry()
+        entry.action_post()
+        pending = self._create_bill("ceo")
+        pending.action_submit_for_approval()
+        moves = bill | entry | pending
+
+        for group in ("group_branch_bill_approver", "group_ceo_bill_approver"):
+            with self.subTest(group=group):
+                user = self._create_approver_user(
+                    f"ro.{group}", group, "group_account_readonly"
+                )
+                found = self.env["account.move"].with_user(user).search([
+                    ("id", "in", moves.ids),
+                ])
+                self.assertEqual(set(found.ids), set(moves.ids))
+                bill.with_user(user).web_read({"name": {}, "state": {}})
+                bill.line_ids.with_user(user).read(["name", "balance"])
+                self.assertEqual(self._ledger_totals(user), self._ledger_totals())
+
+    def test_other_approvers_keep_assigned_only_visibility(self):
+        bill = self._create_bill()
+        bill.action_post()
+        cases = [
+            ("group_branch_bill_approver", "group_account_invoice"),
+            ("group_branch_bill_approver", "group_account_user"),
+            ("group_ceo_bill_approver", "group_account_invoice"),
+            ("group_ceo_bill_approver", "group_account_user"),
+            ("group_bill_approval_auditor", "group_account_readonly"),
+        ]
+        for approval_group, account_group in cases:
+            with self.subTest(approval=approval_group, accounting=account_group):
+                user = self._create_approver_user(
+                    f"{approval_group}.{account_group}", approval_group, account_group
+                )
+                self.assertFalse(self.env["account.move"].with_user(user).search([
+                    ("id", "=", bill.id),
+                ]))
+                self.assertFalse(self.env["account.move.line"].with_user(user).search([
+                    ("move_id", "=", bill.id),
+                ]))
+                with self.assertRaises(AccessError):
+                    bill.with_user(user).read(["name"])
+
+    def test_read_only_approver_can_approve_but_not_edit_or_post(self):
+        user = self._create_approver_user(
+            "ro.branch.approver", "group_branch_bill_approver", "group_account_readonly"
+        )
+        self.company.branch_bill_approver_id = user
+        entry = self._create_journal_entry("branch")
+        entry.action_submit_for_approval()
+        user_entry = entry.with_user(user)
+
+        with self.assertRaises(AccessError):
+            user_entry.write({"ref": "Changed"})
+        with self.assertRaises(AccessError):
+            entry.line_ids[0].with_user(user).write({"name": "Changed"})
+        with self.assertRaises(AccessError):
+            entry.line_ids[0].with_user(user).unlink()
+        with self.assertRaises(AccessError):
+            self._create_journal_entry_as_user(user, "branch")
+
+        user_entry.action_branch_approve()
+        self.assertEqual(entry.approval_state, "approved")
+        self.assertEqual(entry.branch_approved_by, user)
+
+        with self.assertRaises(AccessError):
+            user_entry.action_post()
+        self.assertEqual(entry.state, "draft")
+
+    def test_read_only_approver_can_reject(self):
+        user = self._create_approver_user(
+            "ro.branch.rejecter", "group_branch_bill_approver", "group_account_readonly"
+        )
+        self.company.branch_bill_approver_id = user
+        entry = self._create_journal_entry("branch")
+        entry.action_submit_for_approval()
+        self.env["approval.reject.wizard"].with_user(user).create({
+            "move_id": entry.id,
+            "reason": "Wrong account",
+        }).action_confirm()
+        self.assertEqual(entry.approval_state, "rejected")
+
+    def test_read_only_approver_is_limited_to_allowed_companies(self):
+        bill = self._create_bill()
+        bill.action_post()
+        other_company = self.env["res.company"].create({"name": "Other Branch"})
+        user = self._create_approver_user(
+            "ro.other.company",
+            "group_branch_bill_approver",
+            "group_account_readonly",
+            company=other_company,
+        )
+        self.assertFalse(self.env["account.move"].with_user(user).search([
+            ("id", "=", bill.id),
+        ]))
+        self.assertFalse(self.env["account.move.line"].with_user(user).search([
+            ("move_id", "=", bill.id),
+        ]))
+
+    def test_read_only_approver_cannot_act_on_unassigned_documents(self):
+        user = self._create_approver_user(
+            "ro.not.assigned", "group_branch_bill_approver", "group_account_readonly"
+        )
+        draft = self._create_bill("branch")
+        waiting = self._create_bill("branch")
+        waiting.action_submit_for_approval()
+        posted = self._create_bill()
+        posted.action_post()
+
+        # The documents are readable, but no workflow button is offered.
+        for move in draft | waiting | posted:
+            user_move = move.with_user(user)
+            for flag in (
+                "can_submit_for_approval",
+                "can_branch_approve",
+                "can_ceo_approve",
+                "can_auditor_approve",
+                "can_reject_approval",
+                "can_reset_approval",
+            ):
+                self.assertFalse(user_move[flag], f"{flag} on {move.approval_state}")
+
+        # Direct calls (RPC) are refused as well.
+        calls = [
+            (draft, "action_submit_for_approval"),
+            (waiting, "action_branch_approve"),
+            (waiting, "action_reset_approval"),
+            (waiting.with_context(approval_reject_reason="No"), "action_reject_approval"),
+            (posted, "button_draft"),
+            (draft, "button_cancel"),
+            (draft, "unlink"),
+        ]
+        for move, method in calls:
+            with self.subTest(method=method), self.assertRaises(AccessError):
+                getattr(move.with_user(user), method)()
+
+        self.assertEqual(draft.approval_state, "draft")
+        self.assertEqual(waiting.approval_state, "waiting_branch")
+        self.assertEqual(posted.state, "posted")
